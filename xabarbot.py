@@ -39,7 +39,7 @@ router = Router()
 dp.include_router(router)
 
 # Faqat DEMO/TEST mazmuni uchun.
-DEFAULT_TEXT = """🧪 DEMO
+DEFAULT_TEXT = """
 👤 {randomnik}
 ➖ {randomsumma} UZS
 📍 demo P2P TEZ B.N
