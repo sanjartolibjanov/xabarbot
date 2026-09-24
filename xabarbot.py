@@ -39,7 +39,7 @@ router = Router()
 dp.include_router(router)
 
 # Faqat DEMO/TEST mazmuni uchun.
-DEFAULT_TEXT = """
+DEFAULT_TEXT = """🧪 DEMO
 👤 {randomnik}
 ➖ {randomsumma} UZS
 📍 demo P2P TEZ B.N
@@ -79,6 +79,9 @@ def load_profiles():
 
 
 profiles = load_profiles()
+
+# Har bir Telegram profilining avtomatik yuborish task'i alohida.
+running_tasks = {}
 
 
 def default_settings():
@@ -211,7 +214,7 @@ def make_text(user_settings):
     text = text.replace("{vaqt}", uz_time())
 
     if "demo" not in text.lower() and "test" not in text.lower():
-        text = "\n" + text
+        text = "🧪 DEMO\n" + text
 
     return text
 
@@ -275,15 +278,22 @@ async def send_one(user_id: int):
 
         user_image = get_user_image(user_id)
 
-        if not user_image.exists():
-            return False, "Siz hali 🖼 Rasm bo‘limidan shaxsiy rasmingizni yuklamagansiz."
-
-        await bot.send_photo(
-            chat_id=channel_id,
-            photo=FSInputFile(user_image),
-            caption=text,
-            reply_markup=inline,
-        )
+        # Rasm majburiy emas.
+        # Agar profil o‘z rasmi bo‘lsa — rasm + matn yuboriladi.
+        # Agar rasm bo‘lmasa — oddiy matn + inline tugma yuboriladi.
+        if user_image.exists():
+            await bot.send_photo(
+                chat_id=channel_id,
+                photo=FSInputFile(user_image),
+                caption=text,
+                reply_markup=inline,
+            )
+        else:
+            await bot.send_message(
+                chat_id=channel_id,
+                text=text,
+                reply_markup=inline,
+            )
 
         user_settings["sent_count"] = int(user_settings.get("sent_count", 0)) + 1
         save_profiles()
@@ -299,7 +309,7 @@ async def send_one(user_id: int):
 def subscription_keyboard(user_settings):
     channels = user_settings.get("subscription_channels", [])
 
-    # Eski 1-kanalli sozlamani ham qo'llab-quvvatlash.
+    # Eski bitta kanal sozlamasini ham qo‘llab-quvvatlaymiz.
     if not channels:
         old_id = user_settings.get("subscription_channel_id", "")
         old_link = user_settings.get("subscription_link", "")
@@ -314,15 +324,9 @@ def subscription_keyboard(user_settings):
     for i, channel in enumerate(channels[:5], 1):
         link = channel.get("link", "")
         if link:
-            kb.button(
-                text=f"📢 Kanal {i} ga obuna bo‘lish",
-                url=link
-            )
+            kb.button(text=f"📢 Kanal {i} ga obuna bo‘lish", url=link)
 
-    kb.button(
-        text="✅ Obunani tekshirish",
-        callback_data="check_sub"
-    )
+    kb.button(text="✅ Obunani tekshirish", callback_data="check_sub")
     kb.adjust(1)
 
     return kb.as_markup()
@@ -333,33 +337,29 @@ async def check_subscription(user_id: int) -> bool:
 
     channels = user_settings.get("subscription_channels", [])
 
-    # Eski 1-kanalli sozlamani ham qo'llab-quvvatlash.
+    # Eski bitta kanal sozlamasi uchun moslik.
     if not channels:
         old_id = user_settings.get("subscription_channel_id", "")
         old_link = user_settings.get("subscription_link", "")
         if old_id and old_link:
             channels = [{"id": old_id, "link": old_link}]
 
+    # Majburiy kanal sozlanmagan bo‘lsa, o'tkazib yuboriladi.
     if not channels:
         return True
 
     for channel in channels[:5]:
         channel_id = str(channel.get("id", "")).strip()
-
         if not channel_id:
             continue
 
         try:
             member = await bot.get_chat_member(channel_id, user_id)
-
-            if member.status not in (
-                "member",
-                "administrator",
-                "creator",
-            ):
+            if member.status not in ("member", "administrator", "creator"):
                 return False
-
         except Exception:
+            # Bot kanalga qo‘shilmagan/admin bo‘lmagan yoki ID xato bo‘lsa,
+            # obuna tasdiqlanmaydi.
             return False
 
     return True
@@ -371,20 +371,16 @@ async def check_subscription(user_id: int) -> bool:
 @router.message(CommandStart())
 async def start_handler(message: Message):
     if not await check_subscription(message.from_user.id):
-        kb = subscription_keyboard(
-            get_settings(message.from_user.id)
-        )
-
+        kb = subscription_keyboard(get_settings(message.from_user.id))
         if kb:
             await message.answer(
-                "🔐 Botdan foydalanish uchun barcha majburiy "
-                "kanallarga obuna bo‘ling.",
+                "🔐 Botdan foydalanish uchun kanalga obuna bo‘ling.",
                 reply_markup=kb,
             )
             return
 
     await message.answer(
-        "✅ Obuna tasdiqlandi.\nBotdan foydalanishingiz mumkin adminga yozing @qollabquvatlash_bot .",
+        "✅ Obuna tasdiqlandi.\nBotdan foydalanishingiz mumkin.",
     )
 
 
@@ -405,20 +401,29 @@ async def panel_command(message: Message):
 # =========================
 # ADMIN MATN BUYRUQLARI
 # =========================
-# =========================
 @router.message(F.text == "▶️ Boshlash")
 async def start_sending(message: Message):
     if not is_admin(message):
         return
-    user_settings = get_settings(message.from_user.id)
+
+    user_id = message.from_user.id
+    user_settings = get_settings(user_id)
 
     if user_settings.get("running"):
         await message.answer("⚠️ Avtomatik yuborish allaqachon ishlayapti.")
         return
 
+    # Eski task qolgan bo‘lsa bekor qilamiz.
+    old_task = running_tasks.get(user_id)
+    if old_task and not old_task.done():
+        old_task.cancel()
+
     user_settings["running"] = True
     user_settings["start_time"] = uz_time()
     save_profiles()
+
+    task = asyncio.create_task(automatic_sender(user_id))
+    running_tasks[user_id] = task
 
     await message.answer(
         f"▶️ Avtomatik yuborish boshlandi.\n"
@@ -432,13 +437,14 @@ async def start_sending(message: Message):
 async def stop_sending(message: Message):
     if not is_admin(message):
         return
-    user_settings = get_settings(message.from_user.id)
 
+    user_id = message.from_user.id
+    user_settings = get_settings(user_id)
     user_settings["running"] = False
     save_profiles()
 
-    task = running_tasks.get(message.from_user.id)
-    if task:
+    task = running_tasks.pop(user_id, None)
+    if task and not task.done():
         task.cancel()
 
     await message.answer("⏹ Avtomatik yuborish to‘xtatildi.")
@@ -448,7 +454,6 @@ async def stop_sending(message: Message):
 async def one_message(message: Message):
     if not is_admin(message):
         return
-    user_settings = get_settings(message.from_user.id)
 
     ok, info = await send_one(message.from_user.id)
 
@@ -545,24 +550,20 @@ async def ask_subscription(message: Message):
 
     if not is_admin(message):
         return
-
     user_settings = get_settings(message.from_user.id)
 
     admin_waiting[message.from_user.id] = "subscription"
-
     await message.answer(
-        "🔐 Majburiy obuna — 1 tadan 5 tagacha kanal.\n\n"
-        "Har bir kanal uchun 2 qator yozing:\n"
-        "1) Kanal ID\n"
-        "2) Kanal havolasi\n\n"
-        "Masalan, 3 ta kanal:\n\n"
-        "-1001111111111\n"
+        "🔐 Majburiy obuna — 5 tagacha kanal.\n\n"
+        "Har bir kanal uchun 2 qator yuboring:\n"
+        "1-qator: kanal ID\n"
+        "2-qator: kanal havolasi\n\n"
+        "Masalan, 2 ta kanal:\n"
+        "-1001234567890\n"
         "https://t.me/kanal1\n"
-        "-1002222222222\n"
-        "https://t.me/kanal2\n"
-        "-1003333333333\n"
-        "https://t.me/kanal3\n\n"
-        "Bot barcha kanallarga obunani tekshiradi."
+        "-1009876543210\n"
+        "https://t.me/kanal2\n\n"
+        "1–5 ta kanal qo‘shishingiz mumkin."
     )
 
 
@@ -731,8 +732,10 @@ async def admin_input(message: Message):
         elif admin_waiting.get(message.from_user.id) == "subscription":
             lines = [x.strip() for x in value.splitlines() if x.strip()]
 
-            # 2, 4, 6, 8 yoki 10 qator = 1..5 kanal
-            if len(lines) < 2 or len(lines) > 10 or len(lines) % 2 != 0:
+            if len(lines) < 2 or len(lines) % 2 != 0:
+                raise ValueError
+
+            if len(lines) > 10:
                 raise ValueError
 
             channels = []
@@ -744,7 +747,12 @@ async def admin_input(message: Message):
                 if not channel_id.startswith("-100"):
                     raise ValueError
 
-                if not link.startswith(("https://t.me/", "http://t.me/")):
+                if not (
+                    link.startswith("https://t.me/")
+                    or link.startswith("http://t.me/")
+                    or link.startswith("https://telegram.me/")
+                    or link.startswith("http://telegram.me/")
+                ):
                     raise ValueError
 
                 channels.append({
@@ -754,7 +762,7 @@ async def admin_input(message: Message):
 
             user_settings["subscription_channels"] = channels
 
-            # Eski format bilan ham moslik saqlanadi.
+            # Eski maydonlarni ham birinchi kanal bilan moslab qo‘yamiz.
             user_settings["subscription_channel_id"] = channels[0]["id"]
             user_settings["subscription_link"] = channels[0]["link"]
 
@@ -762,10 +770,11 @@ async def admin_input(message: Message):
 
             await message.answer(
                 f"✅ {len(channels)} ta majburiy kanal saqlandi.\n\n"
-                "Har bir foydalanuvchi barcha kanallarga "
-                "obuna bo‘lgandan keyin botga kira oladi."
+                + "\n".join(
+                    f"{i}. {ch['id']}"
+                    for i, ch in enumerate(channels, 1)
+                )
             )
-
             admin_waiting.pop(message.from_user.id, None)
 
         elif admin_waiting.get(message.from_user.id) == "message_text":
@@ -836,50 +845,16 @@ async def admin_input(message: Message):
 
 
 # =========================
-# OBUNA TEKSHIRISH
+# AVTOMATIK VA VAQTLI YUBORISH
 # =========================
-@router.callback_query(F.data == "check_sub")
-async def check_sub_callback(callback: CallbackQuery):
-    if await check_subscription(callback.from_user.id):
-        await callback.answer(
-            "✅ Barcha majburiy kanallarga obuna tasdiqlandi.",
-            show_alert=True,
-        )
-
-        try:
-            await callback.message.edit_text(
-                "✅ Obuna tasdiqlandi.\n"
-                "Botdan foydalanishingiz mumkin @qollabquvatlash_bot adminga yozing ."
-            )
-        except Exception:
-            pass
-    else:
-        await callback.answer(
-            "❌ Barcha majburiy kanallarga obuna bo‘ling.",
-            show_alert=True,
-        )
-
-
-# =========================
-# AVTO YUBORISH
-# =========================
-running_tasks = {}
-
-
-async def run_user_sender(user_id: int):
-    """Faqat bitta foydalanuvchining avtomatik yuborish jarayoni."""
-    user_settings = get_settings(user_id)
-    limit = max(1, int(user_settings.get("limit", 100)))
-    intervals = [int(x) for x in (user_settings.get("intervals") or [180])]
-    intervals = [x for x in intervals if x > 0] or [180]
-
+async def automatic_sender(user_id: int):
+    """Har bir profil uchun alohida avtomatik yuborish."""
     try:
-        for index in range(limit):
-            user_settings = get_settings(user_id)
+        user_settings = get_settings(user_id)
+        sent_this_run = 0
 
-            if not user_settings.get("running"):
-                break
-
+        while user_settings.get("running") and sent_this_run < int(user_settings.get("limit", 100)):
+            # Birinchi xabar darhol, keyingilari intervaldan keyin.
             ok, info = await send_one(user_id)
 
             if not ok:
@@ -888,87 +863,101 @@ async def run_user_sender(user_id: int):
                 try:
                     await bot.send_message(
                         chat_id=user_id,
-                        text=f"❌ Yuborish to‘xtadi.\n\n{info}"
+                        text=f"❌ Avtomatik yuborish to‘xtadi.\n\n{info}"
                     )
                 except Exception:
                     pass
                 break
 
-            # Oxirgi xabardan keyin kutish shart emas.
-            if index < limit - 1:
-                await asyncio.sleep(random.choice(intervals))
+            sent_this_run += 1
+
+            if sent_this_run >= int(user_settings.get("limit", 100)):
+                user_settings["running"] = False
+                save_profiles()
+                try:
+                    await bot.send_message(
+                        chat_id=user_id,
+                        text=f"✅ Avtomatik yuborish tugadi.\n{sent_this_run} ta DEMO xabar yuborildi."
+                    )
+                except Exception:
+                    pass
+                break
+
+            intervals = user_settings.get("intervals") or [180]
+            delay = random.choice([int(x) for x in intervals if int(x) > 0])
+            await asyncio.sleep(delay)
+
+            user_settings = get_settings(user_id)
 
     except asyncio.CancelledError:
-        pass
-    finally:
+        raise
+    except Exception as e:
         user_settings = get_settings(user_id)
         user_settings["running"] = False
         save_profiles()
-        running_tasks.pop(user_id, None)
-
-
-async def automatic_sender():
-    """Barcha profillarni mustaqil kuzatadi."""
-    while True:
         try:
-            for user_id_str, user_settings in list(profiles.items()):
-                user_id = int(user_id_str)
-
-                if user_settings.get("running") and user_id not in running_tasks:
-                    running_tasks[user_id] = asyncio.create_task(
-                        run_user_sender(user_id)
-                    )
-
-            await asyncio.sleep(1)
-
-        except asyncio.CancelledError:
-            raise
+            await bot.send_message(
+                chat_id=user_id,
+                text=f"❌ Avtomatik yuborishda xato:\n{e}"
+            )
         except Exception:
-            await asyncio.sleep(5)
-
-
-# =========================
-# VAQTLI YUBORISH
-# =========================
-async def run_scheduled_user(user_id: int, count: int):
-    for index in range(count):
-        ok, info = await send_one(user_id)
-        if not ok:
-            try:
-                await bot.send_message(
-                    chat_id=user_id,
-                    text=f"❌ Vaqtli yuborish to‘xtadi.\n\n{info}"
-                )
-            except Exception:
-                pass
-            break
-
-        if index < count - 1:
-            await asyncio.sleep(1)
+            pass
+    finally:
+        task = running_tasks.get(user_id)
+        current = asyncio.current_task()
+        if task is current:
+            running_tasks.pop(user_id, None)
 
 
 async def scheduled_sender():
+    """Barcha profillarning vaqtli yuborishini alohida tekshiradi."""
     while True:
         try:
             now = datetime.now(TZ)
-            current = now.strftime("%H:%M")
             today = now.strftime("%Y-%m-%d")
+            current_hm = now.strftime("%H:%M")
 
-            for user_id_str, user_settings in list(profiles.items()):
-                schedule_time = user_settings.get("schedule_time", "")
-                count = int(user_settings.get("schedule_count", 0))
+            for key in list(profiles.keys()):
+                try:
+                    user_id = int(key)
+                    user_settings = get_settings(user_id)
 
-                if (
-                    schedule_time
-                    and count > 0
-                    and current == schedule_time
-                    and user_settings.get("last_schedule_date") != today
-                ):
-                    user_settings["last_schedule_date"] = today
-                    save_profiles()
+                    schedule_time = user_settings.get("schedule_time", "")
+                    count = int(user_settings.get("schedule_count", 0) or 0)
 
-                    user_id = int(user_id_str)
-                    asyncio.create_task(run_scheduled_user(user_id, count))
+                    if (
+                        schedule_time
+                        and count > 0
+                        and schedule_time == current_hm
+                        and user_settings.get("last_schedule_date") != today
+                    ):
+                        user_settings["last_schedule_date"] = today
+                        save_profiles()
+
+                        # Vaqtli yuborish ham profilning o‘z task'i orqali.
+                        task = running_tasks.get(user_id)
+                        if task and not task.done():
+                            continue
+
+                        async def scheduled_job(uid=user_id, n=count):
+                            for i in range(n):
+                                ok, info = await send_one(uid)
+                                if not ok:
+                                    try:
+                                        await bot.send_message(
+                                            chat_id=uid,
+                                            text=f"❌ Vaqtli yuborish to‘xtadi.\n\n{info}"
+                                        )
+                                    except Exception:
+                                        pass
+                                    break
+                                if i + 1 < n:
+                                    await asyncio.sleep(1)
+
+                        running_tasks[user_id] = asyncio.create_task(scheduled_job())
+
+                except Exception:
+                    continue
 
             await asyncio.sleep(1)
 
@@ -976,6 +965,28 @@ async def scheduled_sender():
             raise
         except Exception:
             await asyncio.sleep(5)
+
+
+# =========================
+# OBUNA TEKSHIRISH
+# =========================
+@router.callback_query(F.data == "check_sub")
+async def check_sub_callback(callback: CallbackQuery):
+    if await check_subscription(callback.from_user.id):
+        await callback.answer("✅ Barcha majburiy kanallarga obuna bo‘lgansiz.", show_alert=True)
+        try:
+            await callback.message.edit_text(
+                "✅ Obuna tasdiqlandi.\nBotdan foydalanishingiz mumkin."
+            )
+        except Exception:
+            await callback.message.answer(
+                "✅ Obuna tasdiqlandi.\nBotdan foydalanishingiz mumkin."
+            )
+    else:
+        await callback.answer(
+            "❌ Barcha majburiy kanallarga obuna bo‘lishingiz kerak.",
+            show_alert=True,
+        )
 
 
 # =========================
@@ -983,11 +994,10 @@ async def scheduled_sender():
 # =========================
 async def main():
     print("BOT ISHLAYAPTI...")
-    print("Panel: /panel (hamma foydalanuvchi uchun ochiq)")
+    print("Panel: /panel (hamma foydalanuvchi uchun alohida)")
 
     await asyncio.gather(
         dp.start_polling(bot),
-        automatic_sender(),
         scheduled_sender(),
     )
 
