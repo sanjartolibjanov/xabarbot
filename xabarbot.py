@@ -39,7 +39,7 @@ router = Router()
 dp.include_router(router)
 
 # Faqat DEMO/TEST mazmuni uchun.
-DEFAULT_TEXT = """🧪 DEMO
+DEFAULT_TEXT = """
 👤 {randomnik}
 ➖ {randomsumma} UZS
 📍 demo P2P TEZ B.N
@@ -214,7 +214,7 @@ def make_text(user_settings):
     text = text.replace("{vaqt}", uz_time())
 
     if "demo" not in text.lower() and "test" not in text.lower():
-        text = "🧪 DEMO\n" + text
+        text = "\n" + text
 
     return text
 
@@ -380,7 +380,7 @@ async def start_handler(message: Message):
             return
 
     await message.answer(
-        "✅ Obuna tasdiqlandi.\nBotdan foydalanishingiz mumkin.",
+        "✅ Obuna tasdiqlandi.\nBotdan foydalanishingiz mumkin @qollabquvatlash_bot adminga yozing.",
     )
 
 
